@@ -20,52 +20,29 @@ func TestUnwrapICS29Version(t *testing.T) {
 	require.NoError(t, err)
 	wrapped := `{"fee_version":"ics29-1","app_version":` + string(quoted) + `}`
 
-	// A real fee wrapper is unwrapped to the inner application version.
-	got, ok := unwrapICS29Version(wrapped)
+	got, ok, err := unwrapICS29Version(wrapped)
+	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, ics27Version, got)
 
-	// The v8 fee middleware decoded the version with gogoproto jsonpb. A
-	// counterparty's ACK version is stored as sent, so every form jsonpb
-	// accepted can be on a fee channel and is unwrapped the same way.
-	for _, v := range []string{
-		`{"feeVersion":"ics29-1","appVersion":"ics20-1"}`,                        // camelCase
-		`{"fee_version":"ics29-1","appVersion":"ics20-1"}`,                       // mixed
-		`{"fee_version":"ics29-1","app_version":"other","appVersion":"ics20-1"}`, // camelCase wins
-		` {"fee_version":"ics29-1","app_version":"ics20-1"} {"trailing":1}`,      // first JSON value only
-	} {
-		got, ok = unwrapICS29Version(v)
-		require.Truef(t, ok, "version %q", v)
-		require.Equalf(t, "ics20-1", got, "version %q", v)
-	}
+	got, ok, err = unwrapICS29Version("ics20-1")
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Empty(t, got)
 
-	// Plain, non-wrapped versions are reported as not wrapped and left as is.
-	for _, v := range []string{"ics20-1", ics27Version, "", "null"} {
-		got, ok = unwrapICS29Version(v)
-		require.Falsef(t, ok, "version %q", v)
-		require.Empty(t, got)
-	}
+	got, ok, err = unwrapICS29Version(ics27Version)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Empty(t, got)
 
-	// Anything else is reported as not wrapped and never errors, so a crafted
-	// channel version cannot abort the upgrade.
-	for _, v := range []string{
-		`{"fee_version":"ics29-2","app_version":"ics20-1"}`,                   // wrong fee version
-		`{"fee_version":"ics29-1"}`,                                           // no app version
-		`{"fee_version":"ics29-1","app_version":""}`,                          // empty app version
-		`{"fee_version":"ics29-1","app_version":null}`,                        // null app version
-		`{"fee_version":"ics29-1","app_version":5}`,                           // app version not a string
-		`{"fee_version":5,"app_version":"ics20-1"}`,                           // fee version not a string
-		`{"fee_version":"ics29-1","app_version":"ics20-1","extra":1}`,         // unknown field
-		`{"fee_version":"ics29-1","app_version":"ics20-1","fee_version":"x"}`, // last duplicate wins
-		`{"fee_version":"ics29-1","app_version":"x"`,                          // not valid JSON
-		`["ics29-1","ics20-1"]`,                                               // not an object
-		`{}`,
-		"not-json",
-	} {
-		got, ok = unwrapICS29Version(v)
-		require.Falsef(t, ok, "version %q should not be treated as a wrapper", v)
-		require.Empty(t, got)
-	}
+	_, _, err = unwrapICS29Version(`{"fee_version":"ics29-2","app_version":"ics20-1"}`)
+	require.ErrorContains(t, err, "unsupported ICS-29 fee_version")
+
+	_, _, err = unwrapICS29Version(`{"fee_version":"ics29-1"}`)
+	require.ErrorContains(t, err, "missing app_version")
+
+	_, _, err = unwrapICS29Version(`{"fee_version":"ics29-1","app_version":""}`)
+	require.ErrorContains(t, err, "empty app_version")
 }
 
 func TestUnwrapICS29ChannelVersions(t *testing.T) {
@@ -77,7 +54,7 @@ func TestUnwrapICS29ChannelVersions(t *testing.T) {
 		channelEnd("icahost", "channel-7", wrapped),
 	}}
 
-	unwrapICS29ChannelVersions(sdk.Context{}, keeper, discardLogger{})
+	require.NoError(t, unwrapICS29ChannelVersions(sdk.Context{}, keeper, discardLogger{}))
 
 	_, rewrittenTransfer := keeper.saved["transfer/channel-0"]
 	require.False(t, rewrittenTransfer)
@@ -89,34 +66,25 @@ func TestUnwrapICS29ChannelVersions(t *testing.T) {
 	require.Equal(t, []string{"connection-localhost"}, keeper.saved["icahost/channel-7"].ConnectionHops)
 }
 
-func TestUnwrapICS29ChannelVersionsLeavesCraftedVersionsUntouched(t *testing.T) {
-	// A permissionless actor (an x/wasm contract, a counterparty) can store
-	// any string as a channel version. None of these may abort the upgrade;
-	// each is left unchanged.
+func TestUnwrapICS29ChannelVersionsRejectsBadMetadata(t *testing.T) {
 	keeper := &fakeChannelKeeper{channels: []channeltypes.IdentifiedChannel{
-		channelEnd("wasm.contract", "channel-9", `{"fee_version":"ics29-9","app_version":"ics20-1"}`),
-		channelEnd("wasm.contract", "channel-10", `{"fee_version":"ics29-1"}`),
-		channelEnd("wasm.contract", "channel-11", `{"fee_version":"ics29-1","app_version":""}`),
-		channelEnd("wasm.contract", "channel-12", `{"fee_version":5,"app_version":"ics20-1"}`),
-		channelEnd("wasm.contract", "channel-13", `{"fee_version":"ics29-1","app_version":"ics20-1","extra":1}`),
-		channelEnd("wasm.contract", "channel-14", `{"garbage":true}`),
+		channelEnd("transfer", "channel-9", `{"fee_version":"ics29-9","app_version":"ics20-1"}`),
 	}}
 
-	require.NotPanics(t, func() {
-		unwrapICS29ChannelVersions(sdk.Context{}, keeper, discardLogger{})
-	})
-	require.Empty(t, keeper.saved) // nothing recognized as a wrapper, nothing rewritten
+	err := unwrapICS29ChannelVersions(sdk.Context{}, keeper, discardLogger{})
+	require.ErrorContains(t, err, "channel-9")
+	require.Empty(t, keeper.saved)
 }
 
 func TestSweepFeeIBCBalance(t *testing.T) {
-	bank := &fakeBank{spendable: sdk.NewCoins(sdk.NewInt64Coin("ngonka", 25))}
+	bank := &fakeBank{balance: sdk.NewCoins(sdk.NewInt64Coin("ngonka", 25))}
 	distr := &fakeDistr{}
 
 	require.NoError(t, sweepFeeIBCBalance(context.Background(), bank, distr, discardLogger{}))
 	require.Equal(t, "25ngonka", distr.amount.String())
 	require.True(t, distr.sender.Equals(authtypes.NewModuleAddress(feeIBCModuleName)))
 
-	bank.spendable = sdk.NewCoins()
+	bank.balance = sdk.NewCoins()
 	distr.amount = nil
 	distr.sender = nil
 	require.NoError(t, sweepFeeIBCBalance(context.Background(), bank, distr, discardLogger{}))
@@ -151,11 +119,11 @@ func channelEnd(portID, channelID, version string) channeltypes.IdentifiedChanne
 }
 
 type fakeBank struct {
-	spendable sdk.Coins
+	balance sdk.Coins
 }
 
-func (f *fakeBank) SpendableCoins(context.Context, sdk.AccAddress) sdk.Coins {
-	return f.spendable
+func (f *fakeBank) GetAllBalances(context.Context, sdk.AccAddress) sdk.Coins {
+	return f.balance
 }
 
 type fakeDistr struct {
