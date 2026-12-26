@@ -42,7 +42,7 @@ jobs:
   setup-test-matrix:
     runs-on: ubuntu-latest
     # checks: write stays on run-tests for the test reporter. This job only
-    # checks out the tree and scans Gradle.
+    # checks out the tree and runs Gradle.
     permissions:
       contents: read
       packages: read
@@ -114,6 +114,25 @@ jobs:
           # Format the output as a JSON array for the matrix
           echo "matrix={\"test_group\":[${TEST_CLASSES}]}" >> $GITHUB_OUTPUT
           echo "Generated matrix: {\"test_group\":[${TEST_CLASSES}]}"
+
+      # Every run-tests job needs these files, and the cache entry with them is often evicted before those jobs start.
+      # "none" matches no test, so this only builds them.
+      # Without a daemon Gradle closes its files before the next step copies them.
+      - name: Resolve Test Dependencies
+        continue-on-error: true
+        working-directory: testermint
+        run: ./gradlew --no-daemon :test --tests none
+
+      - name: Upload Test Dependencies
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: gradle-dependencies
+          path: |
+            ~/.gradle/caches/modules-2
+            !~/.gradle/caches/modules-2/*.lock
+            !~/.gradle/caches/modules-2/gc.properties
+          retention-days: 1
 
   build-images:
     runs-on: ubuntu-latest
@@ -310,6 +329,14 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ inputs.is_pr_comment }}
+
+      # If this fails, Gradle downloads the files itself.
+      - name: Download Test Dependencies
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: gradle-dependencies
+          path: ~/.gradle/caches/modules-2
 
       - name: Download Upgrade Build Files
         if: ${{ inputs.enable_upgrades }}
