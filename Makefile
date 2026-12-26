@@ -161,9 +161,9 @@ TESTS ?= ALL
 
 run-tests:
 	@cd testermint && if [ "$(TESTS)" = "ALL" ]; then \
-		./gradlew :test -DexcludeTags=unstable,exclude; \
+		./gradlew :test --offline -DexcludeTags=unstable,exclude; \
 	else \
-		./gradlew :test --tests "$(TESTS)" -DexcludeTags=unstable,exclude; \
+		./gradlew :test --offline --tests "$(TESTS)" -DexcludeTags=unstable,exclude; \
 	fi
 
 run-sanity: build-docker
