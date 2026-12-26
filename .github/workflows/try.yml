@@ -1,0 +1,91 @@
+name: try gradle artifact
+on:
+  push:
+    branches:
+    - try-gradle-artifact2
+permissions:
+  contents: read
+jobs:
+  mock:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v3
+      with:
+        persist-credentials: false
+    - name: Set up Java
+      uses: actions/setup-java@v3
+      with:
+        distribution: temurin
+        java-version: '21'
+    - uses: gradle/actions/setup-gradle@v4
+    - name: mock server jar, as build-images does
+      run: cd testermint/mock_server && ./gradlew clean && ./gradlew shadowJar
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v3
+      with:
+        persist-credentials: false
+    - name: Set up Java
+      uses: actions/setup-java@v3
+      with:
+        distribution: temurin
+        java-version: '21'
+    - uses: gradle/actions/setup-gradle@v4
+      with:
+        cache-disabled: true
+    - name: scan
+      run: cd testermint && ./gradlew -q listAllTestClasses | head -c 300
+    - name: Resolve Test Dependencies
+      continue-on-error: true
+      working-directory: testermint
+      run: ./gradlew --no-daemon :test --tests none
+    - name: Upload Test Dependencies
+      uses: actions/upload-artifact@v4
+      continue-on-error: true
+      with:
+        name: gradle-dependencies
+        path: '~/.gradle/caches/modules-2
+
+          !~/.gradle/caches/modules-2/*.lock
+
+          !~/.gradle/caches/modules-2/gc.properties
+
+          '
+        retention-days: 1
+  use:
+    needs:
+    - mock
+    - prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        artifact:
+        - true
+        - false
+    steps:
+    - uses: actions/checkout@v3
+      with:
+        persist-credentials: false
+    - name: Set up Java
+      uses: actions/setup-java@v3
+      with:
+        distribution: temurin
+        java-version: '21'
+    - uses: gradle/actions/setup-gradle@v4
+      with:
+        cache-read-only: true
+    - name: before
+      run: find ~/.gradle/caches/modules-2 -type f | wc -l; ls -la ~/.gradle/caches/modules-2
+    - name: Download Test Dependencies
+      uses: actions/download-artifact@v4
+      continue-on-error: true
+      with:
+        name: gradle-dependencies
+        path: ~/.gradle/caches/modules-2
+      if: matrix.artifact
+    - name: after
+      run: find ~/.gradle/caches/modules-2 -type f | wc -l; ls -la ~/.gradle/caches/modules-2 ~/.gradle/caches/modules-2/metadata-*
+    - name: build the tests offline, as root like the real step
+      run: cd testermint && sudo env PATH="$PATH" JAVA_HOME="$JAVA_HOME" GRADLE_USER_HOME="${GRADLE_USER_HOME:-$HOME/.gradle}" ./gradlew :test --offline --tests none -DexcludeTags=unstable,exclude
