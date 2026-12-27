@@ -42,7 +42,7 @@ jobs:
   setup-test-matrix:
     runs-on: ubuntu-latest
     # checks: write stays on run-tests for the test reporter. This job only
-    # checks out the tree and scans Gradle.
+    # checks out the tree and runs Gradle.
     permissions:
       contents: read
       packages: read
@@ -114,6 +114,25 @@ jobs:
           # Format the output as a JSON array for the matrix
           echo "matrix={\"test_group\":[${TEST_CLASSES}]}" >> $GITHUB_OUTPUT
           echo "Generated matrix: {\"test_group\":[${TEST_CLASSES}]}"
+
+      # Every run-tests job needs these files, and the cache entry with them is often evicted before those jobs start.
+      # "none" matches no test, so this only builds them.
+      # Without a daemon Gradle closes its files before the next step copies them.
+      - name: Resolve Test Dependencies
+        continue-on-error: true
+        working-directory: testermint
+        run: ./gradlew --no-daemon :test --tests none
+
+      - name: Upload Test Dependencies
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: gradle-dependencies
+          path: |
+            ~/.gradle/caches/modules-2
+            !~/.gradle/caches/modules-2/*.lock
+            !~/.gradle/caches/modules-2/gc.properties
+          retention-days: 1
 
   build-images:
     runs-on: ubuntu-latest
@@ -192,6 +211,16 @@ jobs:
           echo "=== Images immediately after build ==="
           docker images | head -20
 
+      # local-test-net also runs these. Docker Hub answers 429 when about 50 run-tests jobs pull them at once.
+      # If this step fails, those jobs pull the images themselves.
+      - name: Save Docker Hub Images
+        continue-on-error: true
+        run: |
+          IMAGES="postgres:18.1-bookworm coredns/coredns:1.11.1 python:3.12-alpine alpine:3.19"
+          for image in $IMAGES; do docker pull "$image"; done
+          mkdir -p docker-images
+          docker save -o docker-images/docker-hub.tar $IMAGES
+
       - name: Save Docker Images
         run: |
           mkdir -p docker-images
@@ -200,6 +229,7 @@ jobs:
           docker save -o docker-images/inference-mock-server.tar inference-mock-server:latest
           docker save -o docker-images/proxy.tar ghcr.io/gonka-ai/proxy:latest
           docker save -o docker-images/versiond.tar versiond:latest
+          docker save -o docker-images/versiond-router.tar ghcr.io/gonka-ai/versiond-router:latest
           docker save -o docker-images/testapp-server.tar testapp-server:latest
           docker save -o docker-images/edge-api.tar edge-api:latest
           docker save -o docker-images/edge-api-router.tar edge-api-router:latest
@@ -257,11 +287,6 @@ jobs:
           ref: ${{ inputs.is_pr_comment && format('refs/pull/{0}/head', inputs.pr_number) || github.ref }}
           persist-credentials: false
 
-      - name: Set up Docker (Latest Version)
-        uses: docker/setup-docker-action@v4
-        with:
-          version: '28.5.2'
-
       - name: Download Docker Images
         uses: actions/download-artifact@v4
         with:
@@ -282,9 +307,11 @@ jobs:
           sudo docker load -i docker-images/inference-mock-server.tar || true
           sudo docker load -i docker-images/proxy.tar || true
           sudo docker load -i docker-images/versiond.tar || true
+          sudo docker load -i docker-images/versiond-router.tar || true
           sudo docker load -i docker-images/testapp-server.tar || true
           sudo docker load -i docker-images/edge-api.tar || true
           sudo docker load -i docker-images/edge-api-router.tar || true
+          sudo docker load -i docker-images/docker-hub.tar || true
           rm -rf docker-images/
 
       - name: Prepare Devshard Host Binaries
@@ -310,6 +337,14 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ inputs.is_pr_comment }}
+
+      # If this fails, Gradle downloads the files itself.
+      - name: Download Test Dependencies
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: gradle-dependencies
+          path: ~/.gradle/caches/modules-2
 
       - name: Download Upgrade Build Files
         if: ${{ inputs.enable_upgrades }}
