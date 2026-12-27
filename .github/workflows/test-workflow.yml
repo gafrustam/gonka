@@ -314,6 +314,18 @@ jobs:
           sudo docker load -i docker-images/docker-hub.tar || true
           rm -rf docker-images/
 
+      # Run only: nothing below may use a registry, a Maven repository or the Docker release list.
+      - name: Close the registries
+        run: |
+          echo "login of the runner user: $(docker info 2>/dev/null | grep Username || echo none)"
+          echo "login under sudo: $(sudo docker info 2>/dev/null | grep Username || echo none)"
+          sudo docker version --format 'docker under sudo: client {{.Client.Version}}, server {{.Server.Version}}'
+          for host in registry-1.docker.io auth.docker.io index.docker.io docker.io production.cloudflare.docker.com ghcr.io pkg-containers.githubusercontent.com dl-cdn.alpinelinux.org raw.githubusercontent.com download.docker.com repo.maven.apache.org repo1.maven.org plugins.gradle.org; do
+            printf '127.0.0.1 %s\n::1 %s\n' "$host" "$host" | sudo tee -a /etc/hosts > /dev/null
+          done
+          if sudo docker pull busybox:latest; then echo "the registries are still open"; exit 1; fi
+          echo "the registries are closed"
+
       - name: Prepare Devshard Host Binaries
         run: |
           chmod +x build/devshardd build/devshardctl
